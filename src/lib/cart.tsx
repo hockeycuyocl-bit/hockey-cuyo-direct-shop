@@ -5,6 +5,8 @@ const STORAGE_KEY = "hc_cart_v1";
 
 export type CartItem = {
   id: string;          // name + variant key
+  productId?: string;  // UUID del producto en Supabase (referencia confiable)
+  slug?: string;       // slug del producto en Supabase
   name: string;
   price: number;
   img: string;
@@ -67,14 +69,37 @@ export function CartProvider({ children }: { children: ReactNode }) {
         const promo = (p as any).promoPrice || (p as any).promo_price;
         const finalPrice = promo && promo > 0 ? promo : p.price;
 
+        const productId =
+          typeof (p as { id?: unknown }).id === "string"
+            ? (p as { id?: string }).id
+            : undefined;
+        const slug = typeof p.slug === "string" ? p.slug : undefined;
+
         setItems(prev => {
           const i = prev.findIndex(x => x.id === id);
           if (i >= 0) {
             const next = [...prev];
-            next[i] = { ...next[i], qty: next[i].qty + qty };
+            next[i] = {
+              ...next[i],
+              qty: next[i].qty + qty,
+              ...(productId && !next[i].productId ? { productId } : {}),
+              ...(slug && !next[i].slug ? { slug } : {}),
+            };
             return next;
           }
-          return [...prev, { id, name: p.name, price: finalPrice, img: p.img, variant, qty }];
+          return [
+            ...prev,
+            {
+              id,
+              ...(productId ? { productId } : {}),
+              ...(slug ? { slug } : {}),
+              name: p.name,
+              price: finalPrice,
+              img: p.img,
+              variant,
+              qty,
+            },
+          ];
         });
 
         if (typeof window !== "undefined" && (window as any).gtag) {

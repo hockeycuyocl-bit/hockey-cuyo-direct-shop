@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useRouterState } from "@tanstack/react-router";
 import { useState, useEffect, type ReactNode } from "react";
 import { Instagram, Facebook } from "lucide-react";
 import {
@@ -317,6 +317,10 @@ export function SiteFooter() {
 }
 
 export function WhatsFab() {
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  if (pathname.startsWith("/checkout")) {
+    return null;
+  }
   return (
     <a
       href={waLink(GENERAL_MSG)}

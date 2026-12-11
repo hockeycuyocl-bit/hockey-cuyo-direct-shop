@@ -84,7 +84,7 @@ type NavePaymentStatus = {
 
 type NavePaymentResponse = {
   id?: string;
-  status?: NavePaymentStatus;
+  status?: NavePaymentStatus | string;
   external_payment_id?: string;
   [key: string]: unknown;
 };
@@ -184,9 +184,10 @@ export async function getNaveAccessToken(config: NaveEnvConfig): Promise<string>
   });
 
   if (!response.ok) {
-    const text = await response.text().catch(() => "");
+    const rawText = await response.text().catch(() => "");
+    const safeText = sanitizeLogText(rawText, [config.clientSecret]);
     throw new Error(
-      `[nave] Error de autenticación M2M (${config.environment}): ${response.status} ${text}`
+      `[nave] Error de autenticación M2M (${config.environment}): ${response.status} ${safeText}`
     );
   }
 
@@ -234,6 +235,12 @@ export async function createNavePaymentRequest(
   const externalPaymentId = String(payload.external_payment_id).trim().slice(0, 36);
   if (!externalPaymentId) {
     throw new Error("[nave] external_payment_id es requerido y no puede estar vacío");
+  }
+  if (!Number.isFinite(Number(payload.amount)) || Number(payload.amount) <= 0) {
+    throw new Error("[nave] El importe del Payment Request debe ser mayor a cero");
+  }
+  if (!Array.isArray(payload.products) || payload.products.length === 0) {
+    throw new Error("[nave] El Payment Request debe incluir al menos un producto");
   }
 
   const buyerEmail = payload.buyer.user_email || payload.buyer.email;
@@ -340,32 +347,68 @@ export async function createNavePaymentRequest(
 // Endpoint: https://api-sandbox.ranty.io/integrations/payments/{payment_id}
 // ---------------------------------------------------------------------------
 
+const ALLOWED_CHECK_HOSTS: Record<NaveEnv, readonly string[]> = {
+  sandbox: ["api-sandbox.ranty.io"],
+  production: ["api.ranty.io"],
+};
+
+const NON_APPROVABLE_TERMINAL_STATUSES = new Set([
+  "cancelado",
+  "reembolsado",
+  "reversado",
+  "contracargo",
+]);
+
+/**
+ * Valida estrictamente que payment_check_url use HTTPS, pertenezca al host
+ * oficial exacto de Nave para el ambiente activo, apunte a la ruta
+ * /integrations/payments/{payment_id} y coincida con el payment_id recibido.
+ */
+export function isAllowedPaymentCheckUrl(
+  rawUrl: string,
+  environment: NaveEnv,
+  expectedPaymentId?: string
+): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password || parsed.port) return false;
+    if (parsed.search || parsed.hash) return false;
+
+    const host = parsed.hostname.toLowerCase();
+    if (!ALLOWED_CHECK_HOSTS[environment].includes(host)) return false;
+
+    const normalizedPath = parsed.pathname.replace(/\/+$/, "");
+    const match = /^\/integrations\/payments\/([^/]+)$/.exec(normalizedPath);
+    if (!match) return false;
+
+    if (expectedPaymentId !== undefined) {
+      const urlPaymentId = decodeURIComponent(match[1]);
+      if (urlPaymentId !== expectedPaymentId) return false;
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function fetchNavePayment(
   paymentId: string,
   config: NaveEnvConfig,
   paymentCheckUrl?: string
 ): Promise<NavePaymentResponse> {
-  const token = await getNaveAccessToken(config);
-
-  let url = `${config.paymentsBaseUrl}/${encodeURIComponent(paymentId)}`;
-
-  if (paymentCheckUrl) {
-    try {
-      const parsed = new URL(paymentCheckUrl);
-      const isOfficialDomain =
-        parsed.hostname.endsWith("ranty.io") ||
-        parsed.hostname.endsWith("apinaranja.com");
-      if (isOfficialDomain) {
-        url = paymentCheckUrl;
-      } else {
-        console.warn(
-          `[nave] payment_check_url no oficial rechazada: ${paymentCheckUrl}. Usando endpoint oficial.`
-        );
-      }
-    } catch {
-      // Ignorar URL mal formada y usar endpoint oficial
-    }
+  if (
+    paymentCheckUrl !== undefined &&
+    !isAllowedPaymentCheckUrl(paymentCheckUrl, config.environment, paymentId)
+  ) {
+    throw new Error(
+      `[nave] payment_check_url rechazada para entorno ${config.environment}`
+    );
   }
+
+  const token = await getNaveAccessToken(config);
+  const url = `${config.paymentsBaseUrl}/${encodeURIComponent(paymentId)}`;
 
   const response = await fetch(url, {
     method: "GET",
@@ -390,49 +433,202 @@ export async function fetchNavePayment(
 // Procesamiento de Webhook con Idempotencia
 // ---------------------------------------------------------------------------
 
+function sanitizeLogText(raw: string, extraSecrets: string[] = []): string {
+  let clean = raw.replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]");
+  const secrets = [
+    ...extraSecrets,
+    process.env.NAVE_SANDBOX_CLIENT_SECRET || "",
+    process.env.NAVE_PROD_CLIENT_SECRET || "",
+    process.env.SUPABASE_SERVICE_ROLE_KEY || "",
+  ];
+  for (const secret of secrets) {
+    if (secret) {
+      clean = clean.split(secret).join("[REDACTED]");
+    }
+  }
+  return clean;
+}
+
+const inFlightWebhooks = new Map<
+  string,
+  Promise<{ status: number; body: Record<string, unknown> }>
+>();
+
+function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    value
+  );
+}
+
+async function findOrderByCorrelation(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  correlationRef: string
+) {
+  if (!correlationRef) return null;
+
+  // Si es UUID válido podemos consultar por id o payment_request_id sin riesgo
+  // de error 22P02 en columnas tipo uuid de PostgreSQL.
+  const query = isUuid(correlationRef)
+    ? supabase
+        .from("orders")
+        .select("id, total, payment_status, gateway_payment_id, payment_request_id")
+        .or(`id.eq.${correlationRef},payment_request_id.eq.${correlationRef}`)
+        .maybeSingle()
+    : supabase
+        .from("orders")
+        .select("id, total, payment_status, gateway_payment_id, payment_request_id")
+        .eq("payment_request_id", correlationRef)
+        .maybeSingle();
+
+  const { data } = await query;
+  return data;
+}
+
+function extractNavePaymentAmount(navePayment: NavePaymentResponse): number | null {
+  const rawObj = navePayment as unknown as Record<string, unknown>;
+  const amountObj = rawObj.amount as Record<string, unknown> | number | undefined;
+  const totalAmountObj = rawObj.total_amount as Record<string, unknown> | undefined;
+  const direct =
+    (typeof amountObj === "object" && amountObj !== null ? amountObj.value : undefined) ??
+    totalAmountObj?.value;
+  if (direct !== undefined && direct !== null) {
+    const parsed = Number(direct);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  if (typeof amountObj === "number" && Number.isFinite(amountObj)) {
+    return amountObj;
+  }
+  const txs = rawObj.transactions as Array<{ amount?: { value?: unknown } }> | undefined;
+  const txVal = txs?.[0]?.amount?.value;
+  if (txVal !== undefined && txVal !== null) {
+    const parsed = Number(txVal);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
 async function processWebhook(
   payload: NaveWebhookPayload,
-  environment: NaveEnv
+  environment: NaveEnv,
+  deps?: { supabaseAdmin?: ReturnType<typeof getSupabaseAdmin> }
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const paymentId = payload.payment_id;
-  if (!paymentId || typeof paymentId !== "string") {
+  if (!paymentId || typeof paymentId !== "string" || !paymentId.trim()) {
     return {
       status: 400,
       body: { error: "Payload inválido: falta payment_id" },
     };
   }
 
+  const paymentCheckUrl = payload.payment_check_url;
+  if (
+    !paymentCheckUrl ||
+    typeof paymentCheckUrl !== "string" ||
+    !paymentCheckUrl.trim()
+  ) {
+    return {
+      status: 400,
+      body: { error: "Payload inválido: falta payment_check_url" },
+    };
+  }
+
+  const externalPaymentId = payload.external_payment_id;
+  if (
+    !externalPaymentId ||
+    typeof externalPaymentId !== "string" ||
+    !externalPaymentId.trim()
+  ) {
+    return {
+      status: 400,
+      body: { error: "Payload inválido: falta external_payment_id" },
+    };
+  }
+
+  const normalizedPaymentId = paymentId.trim();
+  const normalizedCheckUrl = paymentCheckUrl.trim();
+  const normalizedExternalId = externalPaymentId.trim();
+
+  if (
+    !isAllowedPaymentCheckUrl(
+      normalizedCheckUrl,
+      environment,
+      normalizedPaymentId
+    )
+  ) {
+    console.warn(
+      `[nave][${environment}] payment_check_url rechazada antes de consultar proveedor`
+    );
+    return {
+      status: 400,
+      body: { error: "Payload inválido: payment_check_url no autorizada" },
+    };
+  }
+
+  const lockKey = `${environment}:${normalizedPaymentId}`;
+  const activeRun = inFlightWebhooks.get(lockKey);
+  if (activeRun) {
+    const shared = await activeRun;
+    return {
+      status: shared.status,
+      body: shared.status === 200 ? { received: true, already_processed: true } : shared.body,
+    };
+  }
+
+  const runPromise = processWebhookInternal(
+    {
+      ...payload,
+      payment_id: normalizedPaymentId,
+      payment_check_url: normalizedCheckUrl,
+      external_payment_id: normalizedExternalId,
+    },
+    environment,
+    deps
+  );
+  inFlightWebhooks.set(lockKey, runPromise);
+  try {
+    return await runPromise;
+  } finally {
+    inFlightWebhooks.delete(lockKey);
+  }
+}
+
+async function processWebhookInternal(
+  payload: NaveWebhookPayload,
+  environment: NaveEnv,
+  deps?: { supabaseAdmin?: ReturnType<typeof getSupabaseAdmin> }
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const paymentId = String(payload.payment_id);
+
   let config: NaveEnvConfig;
   try {
     config = getNaveConfig(environment);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.error(`[nave][${environment}] Config error:`, msg);
+    console.error(`[nave][${environment}] Config error:`, sanitizeLogText(msg));
     return {
       status: 500,
       body: {
         error: "Configuración de Nave incompleta para este entorno",
-        detail: msg,
       },
     };
   }
 
-  let supabase: ReturnType<typeof createClient>;
+  let supabase: ReturnType<typeof getSupabaseAdmin>;
   try {
-    supabase = getSupabaseAdmin();
+    supabase = deps?.supabaseAdmin || getSupabaseAdmin();
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.error(`[nave][${environment}] Supabase config error:`, msg);
+    console.error(`[nave][${environment}] Supabase config error:`, sanitizeLogText(msg));
     return {
       status: 500,
-      body: { error: "Configuración de base de datos incompleta", detail: msg },
+      body: { error: "Configuración de base de datos incompleta" },
     };
   }
 
   // 1. Idempotencia: si ya está pagada por gateway_payment_id, devolver 200 inmediatamente
   const { data: existingOrder } = await supabase
     .from("orders")
-    .select("id, payment_status, gateway_payment_id")
+    .select("id, total, payment_status, gateway_payment_id, payment_request_id")
     .eq("gateway_payment_id", paymentId)
     .maybeSingle();
 
@@ -446,18 +642,27 @@ async function processWebhook(
     };
   }
 
-  // 2. Correlación: buscar por external_payment_id (order.id) o payment_request_id
-  let orderId: string | null = existingOrder?.id || null;
-  const correlationRef = payload.external_payment_id;
+  // 2. Correlación inicial: buscar por external_payment_id (order.id o payment_request_id)
+  let matchedOrder: {
+    id: string;
+    total?: number | null;
+    payment_status?: string | null;
+    payment_request_id?: string | null;
+  } | null = existingOrder
+    ? {
+        id: existingOrder.id,
+        total: (existingOrder as { total?: number }).total,
+        payment_status: existingOrder.payment_status,
+        payment_request_id: (existingOrder as { payment_request_id?: string }).payment_request_id,
+      }
+    : null;
+  const correlationRef =
+    typeof payload.external_payment_id === "string"
+      ? payload.external_payment_id.trim()
+      : "";
 
-  if (!orderId && correlationRef) {
-    const { data: refOrder } = await supabase
-      .from("orders")
-      .select("id, payment_status, gateway_payment_id")
-      .or(
-        `id.eq.${correlationRef},payment_request_id.eq.${correlationRef}`
-      )
-      .maybeSingle();
+  if (!matchedOrder && correlationRef) {
+    const refOrder = await findOrderByCorrelation(supabase, correlationRef);
 
     if (refOrder) {
       if (refOrder.payment_status === "pagado") {
@@ -466,24 +671,17 @@ async function processWebhook(
           body: { received: true, already_processed: true },
         };
       }
-      orderId = refOrder.id;
+      matchedOrder = {
+        id: refOrder.id,
+        total: (refOrder as { total?: number }).total,
+        payment_status: refOrder.payment_status,
+        payment_request_id: (refOrder as { payment_request_id?: string }).payment_request_id,
+      };
     }
   }
 
-  if (!orderId) {
-    console.warn(
-      `[nave][${environment}] No se encontró orden para payment_id=${paymentId}, external_payment_id=${correlationRef}`
-    );
-    return {
-      status: 200,
-      body: {
-        received: true,
-        warning: "No se encontró orden asociada a este pago",
-      },
-    };
-  }
-
   // 3. Consultar estado real a Nave (Fuente de Verdad)
+  // Si el webhook mínimo vino sin external_payment_id, Nave devuelve external_payment_id aquí.
   let navePayment: NavePaymentResponse;
   try {
     navePayment = await fetchNavePayment(
@@ -495,7 +693,7 @@ async function processWebhook(
     const msg = err instanceof Error ? err.message : String(err);
     console.error(
       `[nave][${environment}] Error consultando pago a Nave:`,
-      msg
+      sanitizeLogText(msg, [config.clientSecret])
     );
     return {
       status: 500,
@@ -503,24 +701,178 @@ async function processWebhook(
     };
   }
 
-  const statusName = navePayment.status?.name?.toUpperCase() || "UNKNOWN";
+  // Correlación de respaldo usando external_payment_id de la respuesta oficial de Nave
+  if (!matchedOrder && typeof navePayment.external_payment_id === "string") {
+    const fallbackOrder = await findOrderByCorrelation(
+      supabase,
+      navePayment.external_payment_id.trim()
+    );
+    if (fallbackOrder) {
+      if (fallbackOrder.payment_status === "pagado") {
+        return {
+          status: 200,
+          body: { received: true, already_processed: true },
+        };
+      }
+      matchedOrder = {
+        id: fallbackOrder.id,
+        total: (fallbackOrder as { total?: number }).total,
+        payment_status: fallbackOrder.payment_status,
+        payment_request_id: (fallbackOrder as { payment_request_id?: string }).payment_request_id,
+      };
+    }
+  }
 
-  // 4. Actualizar orden según veredicto oficial
+  if (!matchedOrder) {
+    console.warn(
+      `[nave][${environment}] No se encontró orden para payment_id=${paymentId}, external_payment_id=${correlationRef || navePayment.external_payment_id || ""}`
+    );
+    return {
+      status: 200,
+      body: {
+        received: true,
+        warning: "No se encontró orden asociada a este pago",
+      },
+    };
+  }
+
+  const orderId = matchedOrder.id;
+
+  // Verificación de correspondencia de payment_id contra la respuesta autenticada de Nave
+  if (
+    typeof navePayment.id === "string" &&
+    navePayment.id.trim() !== "" &&
+    navePayment.id.trim() !== paymentId
+  ) {
+    console.warn(
+      `[nave][${environment}] payment_id inconsistente: webhook=${paymentId}, Nave=${navePayment.id.trim()}`
+    );
+    return {
+      status: 400,
+      body: { error: "Identificador de pago inconsistente con la consulta oficial" },
+    };
+  }
+
+  // Verificación anti-suplantación: si Nave devuelve external_payment_id en la consulta
+  // oficial, debe coincidir con la orden correlacionada (o su payment_request_id)
+  if (
+    typeof navePayment.external_payment_id === "string" &&
+    navePayment.external_payment_id.trim() !== ""
+  ) {
+    const officialRef = navePayment.external_payment_id.trim();
+    const matchesOrder =
+      officialRef === orderId ||
+      (matchedOrder.payment_request_id &&
+        officialRef === matchedOrder.payment_request_id);
+    if (!matchesOrder) {
+      console.warn(
+        `[nave][${environment}] Referencia inconsistente en webhook: orden=${orderId}, Nave external_payment_id=${officialRef}`
+      );
+      return {
+        status: 400,
+        body: { error: "Referencia de pago inconsistente con la orden" },
+      };
+    }
+  }
+
+  // Verificación adicional si Nave incluye payment_request_id en la consulta de pago
+  const officialPaymentRequestId =
+    typeof (navePayment as Record<string, unknown>).payment_request_id === "string"
+      ? String((navePayment as Record<string, unknown>).payment_request_id).trim()
+      : "";
+  if (
+    officialPaymentRequestId &&
+    matchedOrder.payment_request_id &&
+    officialPaymentRequestId !== matchedOrder.payment_request_id
+  ) {
+    console.warn(
+      `[nave][${environment}] payment_request_id inconsistente en webhook: orden=${orderId}`
+    );
+    return {
+      status: 400,
+      body: { error: "Referencia de solicitud de pago inconsistente con la orden" },
+    };
+  }
+
+  const rawStatus = navePayment.status;
+  const statusName =
+    typeof rawStatus === "string"
+      ? rawStatus.trim().toUpperCase()
+      : rawStatus?.name?.trim().toUpperCase() || "UNKNOWN";
+
+  // Si la orden ya estaba en un estado terminal no aprobable (cancelado, reembolsado,
+  // reversado o contracargo), nunca debe convertirse automáticamente en 'pagado'.
+  if (
+    matchedOrder.payment_status &&
+    NON_APPROVABLE_TERMINAL_STATUSES.has(matchedOrder.payment_status)
+  ) {
+    if (statusName === "APPROVED") {
+      console.warn(
+        `[nave][${environment}] Se recibió pago APROBADO (${paymentId}) para orden ${orderId} que ya figuraba '${matchedOrder.payment_status}'. Se preserva estado para revisión manual.`
+      );
+    }
+    return {
+      status: 200,
+      body: { received: true, already_processed: true },
+    };
+  }
+
+  // Verificar que el monto informado por Nave cubra el total de la orden antes de aprobar
+  if (
+    statusName === "APPROVED" &&
+    matchedOrder.total !== undefined &&
+    matchedOrder.total !== null &&
+    Number(matchedOrder.total) > 0
+  ) {
+    const paidAmount = extractNavePaymentAmount(navePayment);
+    if (paidAmount !== null && paidAmount + 0.01 < Number(matchedOrder.total)) {
+      console.warn(
+        `[nave][${environment}] Monto aprobado (${paidAmount}) menor al total de orden (${matchedOrder.total})`
+      );
+      return {
+        status: 400,
+        body: { error: "El importe aprobado no coincide con el total de la orden" },
+      };
+    }
+  }
+
+  // 4. Actualizar orden según veredicto oficial (únicamente APPROVED confirma pago)
   const updateData: Record<string, unknown> = {
     gateway_payment_id: paymentId,
     gateway_metadata: navePayment,
   };
 
+  let statusUpdated = false;
   if (statusName === "APPROVED") {
     updateData.payment_status = "pagado";
     updateData.payment_method = "nave";
+    statusUpdated = true;
     console.log(
       `[nave][${environment}] Pago ${paymentId} APROBADO -> orden ${orderId} marcada como 'pagado'`
     );
   } else if (statusName === "REJECTED" || statusName === "CANCELLED") {
     updateData.payment_status = "cancelado";
+    statusUpdated = true;
     console.log(
       `[nave][${environment}] Pago ${paymentId} ${statusName} -> orden ${orderId} marcada como 'cancelado'`
+    );
+  } else if (statusName === "REFUNDED") {
+    updateData.payment_status = "reembolsado";
+    statusUpdated = true;
+    console.log(
+      `[nave][${environment}] Pago ${paymentId} REFUNDED -> orden ${orderId} marcada como 'reembolsado'`
+    );
+  } else if (statusName === "PURCHASE_REVERSED") {
+    updateData.payment_status = "reversado";
+    statusUpdated = true;
+    console.log(
+      `[nave][${environment}] Pago ${paymentId} PURCHASE_REVERSED -> orden ${orderId} marcada como 'reversado'`
+    );
+  } else if (statusName === "CHARGED_BACK") {
+    updateData.payment_status = "contracargo";
+    statusUpdated = true;
+    console.log(
+      `[nave][${environment}] Pago ${paymentId} CHARGED_BACK -> orden ${orderId} marcada como 'contracargo'`
     );
   }
 
@@ -546,10 +898,7 @@ async function processWebhook(
       received: true,
       order_id: orderId,
       payment_status: statusName,
-      updated:
-        statusName === "APPROVED" ||
-        statusName === "REJECTED" ||
-        statusName === "CANCELLED",
+      updated: statusUpdated,
     },
   };
 }
@@ -561,7 +910,8 @@ async function processWebhook(
 export async function handleNaveWebhookRequest(
   request: Request,
   environment: NaveEnv,
-  _env?: unknown
+  _env?: unknown,
+  deps?: { supabaseAdmin?: ReturnType<typeof getSupabaseAdmin> }
 ): Promise<Response> {
   if (request.method !== "POST") {
     return new Response(
@@ -611,7 +961,7 @@ export async function handleNaveWebhookRequest(
     );
   }
 
-  const result = await processWebhook(payload, environment);
+  const result = await processWebhook(payload, environment, deps);
 
   return new Response(JSON.stringify(result.body), {
     status: result.status,

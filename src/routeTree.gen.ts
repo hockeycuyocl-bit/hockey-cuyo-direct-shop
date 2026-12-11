@@ -16,6 +16,7 @@ import { Route as ContactoRouteImport } from './routes/contacto'
 import { Route as CheckoutRouteImport } from './routes/checkout'
 import { Route as AdminRouteImport } from './routes/admin'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as CheckoutIndexRouteImport } from './routes/checkout.index'
 import { Route as AdminIndexRouteImport } from './routes/admin.index'
 import { Route as ProductoSlugRouteImport } from './routes/producto.$slug'
 import { Route as MarcaSlugRouteImport } from './routes/marca.$slug'
@@ -62,6 +63,11 @@ const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => rootRouteImport,
+} as any)
+const CheckoutIndexRoute = CheckoutIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => CheckoutRoute,
 } as any)
 const AdminIndexRoute = AdminIndexRouteImport.update({
   id: '/',
@@ -134,6 +140,7 @@ export interface FileRoutesByFullPath {
   '/marca/$slug': typeof MarcaSlugRoute
   '/producto/$slug': typeof ProductoSlugRoute
   '/admin/': typeof AdminIndexRoute
+  '/checkout/': typeof CheckoutIndexRoute
   '/admin/productos/importar': typeof AdminProductosImportarRoute
   '/admin/productos/nuevo': typeof AdminProductosNuevoRoute
   '/admin/productos/': typeof AdminProductosIndexRoute
@@ -141,7 +148,6 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
-  '/checkout': typeof CheckoutRouteWithChildren
   '/contacto': typeof ContactoRoute
   '/custom-lab': typeof CustomLabRoute
   '/envios': typeof EnviosRoute
@@ -153,6 +159,7 @@ export interface FileRoutesByTo {
   '/marca/$slug': typeof MarcaSlugRoute
   '/producto/$slug': typeof ProductoSlugRoute
   '/admin': typeof AdminIndexRoute
+  '/checkout': typeof CheckoutIndexRoute
   '/admin/productos/importar': typeof AdminProductosImportarRoute
   '/admin/productos/nuevo': typeof AdminProductosNuevoRoute
   '/admin/productos': typeof AdminProductosIndexRoute
@@ -174,6 +181,7 @@ export interface FileRoutesById {
   '/marca/$slug': typeof MarcaSlugRoute
   '/producto/$slug': typeof ProductoSlugRoute
   '/admin/': typeof AdminIndexRoute
+  '/checkout/': typeof CheckoutIndexRoute
   '/admin/productos/importar': typeof AdminProductosImportarRoute
   '/admin/productos/nuevo': typeof AdminProductosNuevoRoute
   '/admin/productos/': typeof AdminProductosIndexRoute
@@ -196,6 +204,7 @@ export interface FileRouteTypes {
     | '/marca/$slug'
     | '/producto/$slug'
     | '/admin/'
+    | '/checkout/'
     | '/admin/productos/importar'
     | '/admin/productos/nuevo'
     | '/admin/productos/'
@@ -203,7 +212,6 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
-    | '/checkout'
     | '/contacto'
     | '/custom-lab'
     | '/envios'
@@ -215,6 +223,7 @@ export interface FileRouteTypes {
     | '/marca/$slug'
     | '/producto/$slug'
     | '/admin'
+    | '/checkout'
     | '/admin/productos/importar'
     | '/admin/productos/nuevo'
     | '/admin/productos'
@@ -235,6 +244,7 @@ export interface FileRouteTypes {
     | '/marca/$slug'
     | '/producto/$slug'
     | '/admin/'
+    | '/checkout/'
     | '/admin/productos/importar'
     | '/admin/productos/nuevo'
     | '/admin/productos/'
@@ -305,6 +315,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/checkout/': {
+      id: '/checkout/'
+      path: '/'
+      fullPath: '/checkout/'
+      preLoaderRoute: typeof CheckoutIndexRouteImport
+      parentRoute: typeof CheckoutRoute
     }
     '/admin/': {
       id: '/admin/'
@@ -408,10 +425,12 @@ const AdminRouteWithChildren = AdminRoute._addFileChildren(AdminRouteChildren)
 
 interface CheckoutRouteChildren {
   CheckoutConfirmacionRoute: typeof CheckoutConfirmacionRoute
+  CheckoutIndexRoute: typeof CheckoutIndexRoute
 }
 
 const CheckoutRouteChildren: CheckoutRouteChildren = {
   CheckoutConfirmacionRoute: CheckoutConfirmacionRoute,
+  CheckoutIndexRoute: CheckoutIndexRoute,
 }
 
 const CheckoutRouteWithChildren = CheckoutRoute._addFileChildren(

@@ -163,6 +163,18 @@ export function getSupabaseAdmin() {
 
 const tokenCache: Record<string, { token: string; expiresAt: number }> = {};
 
+async function fetchWithRetry(url: string, init: RequestInit): Promise<Response> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const res = await fetch(url, init);
+      if (attempt >= 3 || (res.status < 500 && res.status !== 429)) return res;
+    } catch (err) {
+      if (attempt >= 3) throw err;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300 * attempt));
+  }
+}
+
 export async function getNaveAccessToken(config: NaveEnvConfig): Promise<string> {
   const cacheKey = config.environment;
   const cached = tokenCache[cacheKey];
@@ -170,7 +182,7 @@ export async function getNaveAccessToken(config: NaveEnvConfig): Promise<string>
     return cached.token;
   }
 
-  const response = await fetch(config.authUrl, {
+  const response = await fetchWithRetry(config.authUrl, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -364,6 +376,11 @@ const NON_APPROVABLE_TERMINAL_STATUSES = new Set([
  * oficial exacto de Nave para el ambiente activo, apunte a la ruta
  * /integrations/payments/{payment_id} y coincida con el payment_id recibido.
  */
+export function normalizePaymentCheckUrl(rawUrl: string): string {
+  const url = rawUrl.trim();
+  return url.includes("://") ? url : `https://${url}`;
+}
+
 export function isAllowedPaymentCheckUrl(
   rawUrl: string,
   environment: NaveEnv,
@@ -410,7 +427,7 @@ export async function fetchNavePayment(
   const token = await getNaveAccessToken(config);
   const url = `${config.paymentsBaseUrl}/${encodeURIComponent(paymentId)}`;
 
-  const response = await fetch(url, {
+  const response = await fetchWithRetry(url, {
     method: "GET",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -545,7 +562,7 @@ async function processWebhook(
   }
 
   const normalizedPaymentId = paymentId.trim();
-  const normalizedCheckUrl = paymentCheckUrl.trim();
+  const normalizedCheckUrl = normalizePaymentCheckUrl(paymentCheckUrl);
   const normalizedExternalId = externalPaymentId.trim();
 
   if (
@@ -556,7 +573,7 @@ async function processWebhook(
     )
   ) {
     console.warn(
-      `[nave][${environment}] payment_check_url rechazada antes de consultar proveedor`
+      `[nave][${environment}] payment_check_url rechazada antes de consultar proveedor: ${normalizedCheckUrl}`
     );
     return {
       status: 400,
@@ -625,22 +642,13 @@ async function processWebhookInternal(
     };
   }
 
-  // 1. Idempotencia: si ya está pagada por gateway_payment_id, devolver 200 inmediatamente
+  // 1. Buscar si este pago ya está asociado a un pedido. No se corta acá aunque
+  // esté 'pagado': después pueden llegar devoluciones o contracargos.
   const { data: existingOrder } = await supabase
     .from("orders")
     .select("id, total, payment_status, gateway_payment_id, payment_request_id")
     .eq("gateway_payment_id", paymentId)
     .maybeSingle();
-
-  if (existingOrder && existingOrder.payment_status === "pagado") {
-    console.log(
-      `[nave][${environment}] Pago ${paymentId} ya procesado (orden ${existingOrder.id}). Respondiendo 200.`
-    );
-    return {
-      status: 200,
-      body: { received: true, already_processed: true },
-    };
-  }
 
   // 2. Correlación inicial: buscar por external_payment_id (order.id o payment_request_id)
   let matchedOrder: {
@@ -665,12 +673,6 @@ async function processWebhookInternal(
     const refOrder = await findOrderByCorrelation(supabase, correlationRef);
 
     if (refOrder) {
-      if (refOrder.payment_status === "pagado") {
-        return {
-          status: 200,
-          body: { received: true, already_processed: true },
-        };
-      }
       matchedOrder = {
         id: refOrder.id,
         total: (refOrder as { total?: number }).total,
@@ -708,12 +710,6 @@ async function processWebhookInternal(
       navePayment.external_payment_id.trim()
     );
     if (fallbackOrder) {
-      if (fallbackOrder.payment_status === "pagado") {
-        return {
-          status: 200,
-          body: { received: true, already_processed: true },
-        };
-      }
       matchedOrder = {
         id: fallbackOrder.id,
         total: (fallbackOrder as { total?: number }).total,
@@ -817,6 +813,20 @@ async function processWebhookInternal(
     };
   }
 
+  // Un pedido pagado solo cambia por una devolución/anulación de SU MISMO pago.
+  const REVERSALS = ["REFUNDED", "CANCELLED", "PURCHASE_REVERSED", "CHARGED_BACK", "CHARGEBACK_REVIEW"];
+  if (matchedOrder.payment_status === "pagado") {
+    const samePayment = existingOrder?.gateway_payment_id === paymentId;
+    if (!samePayment || !REVERSALS.includes(statusName)) {
+      if (!samePayment && statusName === "APPROVED") {
+        console.warn(
+          `[nave][${environment}] POSIBLE COBRO DOBLE: orden ${orderId} ya pagada y llegó otro pago aprobado ${paymentId}. Revisar en Nave.`
+        );
+      }
+      return { status: 200, body: { received: true, already_processed: true } };
+    }
+  }
+
   // Verificar que el monto informado por Nave cubra el total de la orden antes de aprobar
   if (
     statusName === "APPROVED" &&
@@ -837,9 +847,13 @@ async function processWebhookInternal(
   }
 
   // 4. Actualizar orden según veredicto oficial (únicamente APPROVED confirma pago)
+  // Un intento rechazado o pendiente no se asocia como pago del pedido:
+  // el cliente puede reintentar con otra tarjeta.
   const updateData: Record<string, unknown> = {
-    gateway_payment_id: paymentId,
     gateway_metadata: navePayment,
+    ...(statusName === "APPROVED" || REVERSALS.includes(statusName)
+      ? { gateway_payment_id: paymentId }
+      : {}),
   };
 
   let statusUpdated = false;
@@ -850,7 +864,7 @@ async function processWebhookInternal(
     console.log(
       `[nave][${environment}] Pago ${paymentId} APROBADO -> orden ${orderId} marcada como 'pagado'`
     );
-  } else if (statusName === "REJECTED" || statusName === "CANCELLED") {
+  } else if (statusName === "CANCELLED") {
     updateData.payment_status = "cancelado";
     statusUpdated = true;
     console.log(
@@ -867,6 +881,10 @@ async function processWebhookInternal(
     statusUpdated = true;
     console.log(
       `[nave][${environment}] Pago ${paymentId} PURCHASE_REVERSED -> orden ${orderId} marcada como 'reversado'`
+    );
+  } else if (statusName === "CHARGEBACK_REVIEW") {
+    console.warn(
+      `[nave][${environment}] CONTRACARGO EN REVISIÓN: orden ${orderId}. No despachar sin revisar en Nave.`
     );
   } else if (statusName === "CHARGED_BACK") {
     updateData.payment_status = "contracargo";
@@ -901,6 +919,42 @@ async function processWebhookInternal(
       updated: statusUpdated,
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Respaldo documentado por Nave: consultar la intención si no llegó el aviso
+// ---------------------------------------------------------------------------
+
+export async function reconcileNaveOrder(
+  order: { id: string; payment_request_id: string },
+  environment: NaveEnv,
+  deps?: { supabaseAdmin?: ReturnType<typeof getSupabaseAdmin> }
+): Promise<void> {
+  const config = getNaveConfig(environment);
+  const token = await getNaveAccessToken(config);
+  const base = config.paymentRequestsUrl.replace(/\/ecommerce$/, "");
+  const res = await fetchWithRetry(`${base}/${encodeURIComponent(order.payment_request_id)}`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+  });
+  if (!res.ok) return;
+  const json = (await res.json()) as {
+    data?: unknown;
+    payment_attempts?: { payments?: Array<{ payment_id?: string; status?: string }> };
+  };
+  const data = (json.data || json) as typeof json;
+  const approved = data.payment_attempts?.payments?.find(
+    (p) => p.status?.toUpperCase() === "APPROVED"
+  );
+  if (!approved?.payment_id) return;
+  await processWebhook(
+    {
+      payment_id: approved.payment_id,
+      external_payment_id: order.id,
+      payment_check_url: `${config.paymentsBaseUrl}/${approved.payment_id}`,
+    },
+    environment,
+    deps
+  );
 }
 
 // ---------------------------------------------------------------------------

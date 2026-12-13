@@ -4,6 +4,7 @@ import { consumeLastCapturedError } from "./lib/error-capture.ts";
 import { renderErrorPage } from "./lib/error-page.ts";
 import {
   handleNaveWebhookRequest,
+  reconcileNaveOrder,
   createNavePaymentRequest,
   getSupabaseAdmin,
   type NaveEnv,
@@ -138,11 +139,33 @@ export async function handleGetOrderStatus(
   }
 
   // Solo devolvemos campos de estado del pedido (sin datos personales PII ni metadatos de Nave)
-  const { data, error } = await supabase
-    .from("orders")
-    .select("tracking_token, payment_status, payment_method, shipping_status, total")
-    .eq("tracking_token", token)
-    .maybeSingle();
+  const readOrder = () =>
+    supabase
+      .from("orders")
+      .select("tracking_token, payment_status, payment_method, shipping_status, total")
+      .eq("tracking_token", token)
+      .maybeSingle();
+
+  let { data, error } = await readOrder();
+
+  // Respaldo: si sigue pendiente, preguntarle directamente a Nave
+  if (!error && data?.payment_method === "nave" && data.payment_status === "pendiente") {
+    try {
+      const { data: ref } = await supabase
+        .from("orders")
+        .select("id, payment_request_id")
+        .eq("tracking_token", token)
+        .maybeSingle();
+      if (ref?.payment_request_id) {
+        const env: NaveEnv = process.env.NAVE_ENV === "production" ? "production" : "sandbox";
+        await reconcileNaveOrder(ref, env, { supabaseAdmin: supabase });
+        ({ data, error } = await readOrder());
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn("[api/orders/status] No se pudo consultar a Nave:", sanitizeServerLogMessage(msg));
+    }
+  }
 
   if (error) {
     console.error("[api/orders/status] Error consultando pedido:", sanitizeServerLogMessage(error.message));

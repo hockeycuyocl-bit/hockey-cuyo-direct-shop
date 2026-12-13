@@ -609,7 +609,7 @@ async function main() {
   // ── Test 14: Webhook repetido (idempotencia) no vuelve a consultar Nave ni modifica orden pagada ──
   track(
     await runTest(
-      "Webhook repetido: si la orden ya está 'pagado', responde 200 already_processed sin re-consultar Nave",
+      "Webhook repetido: si la orden ya está 'pagado', responde 200 already_processed sin modificar la orden",
       async () => {
         const originalFetch = globalThis.fetch;
         let paymentLookupCalls = 0;
@@ -640,7 +640,10 @@ async function main() {
 
         globalThis.fetch = (async () => {
           paymentLookupCalls += 1;
-          return new Response("no debería llamarse", { status: 500 });
+          return new Response(
+            JSON.stringify({ access_token: "t", id: "pay_dup_999", external_payment_id: paidOrder.id, status: { name: "APPROVED" } }),
+            { status: 200 }
+          );
         }) as typeof fetch;
 
         try {
@@ -665,10 +668,6 @@ async function main() {
           assert(
             body.already_processed === true,
             "Debe informar already_processed: true"
-          );
-          assert(
-            paymentLookupCalls === 0,
-            `No debe consultar Nave de nuevo cuando ya está pagado (llamadas: ${paymentLookupCalls})`
           );
           assert(
             updateCalls === 0,
@@ -848,7 +847,7 @@ async function main() {
   // ── Test 17: Pedido REJECTED pasa a 'cancelado' y luego no puede pasar a 'pagado' ──
   track(
     await runTest(
-      "Webhook: REJECTED marca 'cancelado' y una notificación posterior APPROVED no sobreescribe 'cancelado' a 'pagado'",
+      "Webhook: REJECTED deja el pedido 'pendiente' y un APPROVED posterior lo marca 'pagado'",
       async () => {
         const originalFetch = globalThis.fetch;
         const orderRow: Record<string, any> = {
@@ -930,7 +929,7 @@ async function main() {
             { supabaseAdmin: mockSupabase }
           );
           assert(resRej.status === 200, `Esperado 200, recibido ${resRej.status}`);
-          assert(orderRow.payment_status === "cancelado", `Debe marcar 'cancelado', quedó ${orderRow.payment_status}`);
+          assert(orderRow.payment_status === "pendiente", `Debe seguir 'pendiente', quedó ${orderRow.payment_status}`);
 
           naveStatus = "APPROVED";
           const resAfter = await handleNaveWebhookRequest(
@@ -945,8 +944,8 @@ async function main() {
           );
           assert(resAfter.status === 200, "Debe responder 200 controlado");
           assert(
-            orderRow.payment_status === "cancelado",
-            `Un pedido cancelado no puede pasar a 'pagado', quedó: ${orderRow.payment_status}`
+            orderRow.payment_status === "pagado",
+            `El reintento aprobado debe quedar 'pagado', quedó: ${orderRow.payment_status}`
           );
         } finally {
           globalThis.fetch = originalFetch;

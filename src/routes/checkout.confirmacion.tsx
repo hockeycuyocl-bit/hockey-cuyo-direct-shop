@@ -255,9 +255,22 @@ function CheckoutConfirmacionPage() {
               <strong>Estado del envío:</strong> {order.shipping_status}
             </p>
           </div>
-          <Link to="/" className="btn-primary" style={{ display: "inline-flex", padding: "12px 28px" }}>
-            Volver a la tienda
-          </Link>
+          <div className="checkout-confirm-actions">
+            <a
+              href={`https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(
+                `¡Hola! Ya pagué con Nave el pedido #${shortOrderCode} por ${formatPrice(order.total)}. Quiero coordinar la entrega.`
+              )}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-wa-primary"
+              style={{ padding: "12px 22px" }}
+            >
+              Coordinar entrega por WhatsApp
+            </a>
+            <Link to="/" className="btn-primary" style={{ padding: "12px 22px" }}>
+              Volver a la tienda
+            </Link>
+          </div>
         </div>
       ) : isPending && order ? (
         <div

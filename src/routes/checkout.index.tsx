@@ -268,7 +268,7 @@ function CheckoutPage() {
                         color: isNaveOperational ? "var(--fg)" : "var(--muted)",
                       }}
                     >
-                      Tarjeta de Crédito / Débito, MODO y QR (Nave)
+                      MODO, app de tu banco o QR (Nave)
                     </strong>
                     {!isNaveOperational && (
                       <span
@@ -287,7 +287,7 @@ function CheckoutPage() {
                   </div>
                   <span style={{ fontSize: "12px", color: "var(--muted)", display: "block", marginTop: "3px" }}>
                     {isNaveOperational
-                      ? "Pago seguro online inmediato a través de Nave de Banco Galicia."
+                      ? "Pagá con las tarjetas que ya tenés cargadas en MODO o en la app de tu banco."
                       : "Disponible próximamente. Actualmente coordinamos pagos por WhatsApp."}
                   </span>
                 </div>

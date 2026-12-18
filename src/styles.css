@@ -1057,3 +1057,163 @@ details[open] > summary.m-link::after { content: "▴"; }
     justify-content: center;
   }
 }
+
+/* ===== Cuotas en ficha de producto (mobile-first, negro y naranja) ===== */
+.pd-cuotas-banner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  max-width: 440px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: #0d0d10;
+  border: 1px solid rgba(249, 115, 22, 0.55);
+  color: #f4f4f5;
+  font-size: 14px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .18s ease, background-color .18s ease, transform .15s ease;
+}
+.pd-cuotas-banner:hover {
+  border-color: #f97316;
+  background: rgba(249, 115, 22, 0.12);
+}
+.pd-cuotas-highlight {
+  color: #f97316;
+}
+.pd-cuotas-chevron {
+  font-size: 20px;
+  line-height: 1;
+  color: #f97316;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.pd-cuotas-panel {
+  background: #0b0b0e;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 14px;
+  padding: 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.pd-cuotas-price-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 14px;
+  color: var(--muted);
+}
+.pd-cuotas-price-head strong {
+  font-size: 20px;
+  color: #ffffff;
+  font-weight: 800;
+}
+.pd-cuotas-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pd-cuotas-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #141418;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.pd-cuotas-row.is-featured {
+  border: 1.5px solid #f97316;
+  background: rgba(249, 115, 22, 0.12);
+}
+.pd-cuotas-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pd-cuotas-row-title {
+  font-size: 15px;
+  color: #ffffff;
+}
+.pd-cuotas-amount {
+  font-weight: 800;
+  color: #f97316;
+}
+.pd-cuotas-total {
+  font-size: 12px;
+  color: #a1a1aa;
+}
+.pd-cuotas-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pd-cuotas-badge-free {
+  display: inline-block;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.4);
+}
+.pd-cuotas-badge-destacada {
+  display: inline-block;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  background: rgba(249, 115, 22, 0.22);
+  color: #fb923c;
+  border: 1px solid rgba(249, 115, 22, 0.55);
+}
+.pd-cuotas-methods {
+  background: #141418;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.pd-cuotas-methods-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #f97316;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 4px;
+}
+.pd-cuotas-methods-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: #e4e4e7;
+}
+.pd-cuotas-wa {
+  font-size: 13px;
+  color: var(--muted);
+}
+.pd-cuotas-wa a {
+  color: #25d366;
+  font-weight: 700;
+  text-decoration: underline;
+}
+@media (min-width: 720px) {
+  .pd-cuotas-panel {
+    padding: 22px;
+  }
+}

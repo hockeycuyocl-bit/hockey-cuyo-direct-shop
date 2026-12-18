@@ -1,9 +1,18 @@
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { formatPrice, getCategoryMeta, type Product } from "@/data/catalog";
 import { getProductBySlug, getProductsByCategory, getProducts, type SupabaseProduct } from "@/services/products";
+import {
+  calculateAllInstallments,
+  getPublishedPrice,
+  getStorefrontProductInstallments,
+} from "@/services/installments";
 import { useCart } from "@/lib/cart";
 import { ProductCard } from "@/components/ProductGrid";
+import {
+  ProductInstallmentsBanner,
+  ProductInstallmentsTab,
+} from "@/components/ProductInstallmentsSection";
 
 function adaptToProduct(sp: SupabaseProduct): Product {
   return {
@@ -25,21 +34,24 @@ export const Route = createFileRoute("/producto/$slug")({
     const product = await getProductBySlug(params.slug);
     if (!product) throw notFound();
 
-    let allRelated: SupabaseProduct[] = [];
-    if (product.categorySlug) {
-      allRelated = await getProductsByCategory(product.categorySlug);
-    }
-    
-    if (allRelated.length <= 1) {
-      allRelated = await getProducts(true);
-    }
+    const [relatedResult, installments] = await Promise.all([
+      (async () => {
+        let allRelated: SupabaseProduct[] = [];
+        if (product.categorySlug) {
+          allRelated = await getProductsByCategory(product.categorySlug);
+        }
+        if (allRelated.length <= 1) {
+          allRelated = await getProducts(true);
+        }
+        return allRelated
+          .filter((p) => p.id !== product.id)
+          .sort((a, b) => b.price - a.price)
+          .slice(0, 5);
+      })(),
+      getStorefrontProductInstallments(product.id).catch(() => null),
+    ]);
 
-    const relatedProducts = allRelated
-      .filter(p => p.id !== product.id)
-      .sort((a, b) => b.price - a.price)
-      .slice(0, 5);
-
-    return { product, relatedProducts };
+    return { product, relatedProducts: relatedResult, installments };
   },
   head: ({ loaderData }) => ({
     meta: [
@@ -52,15 +64,49 @@ export const Route = createFileRoute("/producto/$slug")({
 });
 
 function ProductPage() {
-  const { product, relatedProducts } = Route.useLoaderData();
+  const { product, relatedProducts, installments } = Route.useLoaderData();
   const { add } = useCart();
   const [qty, setQty] = useState(1);
   const [imagenActiva, setImagenActiva] = useState(0);
-  const [activeTab, setActiveTab] = useState<"descripcion" | "valoraciones">("descripcion");
+  const [activeTab, setActiveTab] = useState<"descripcion" | "valoraciones" | "cuotas">("descripcion");
+  const tabsRef = useRef<HTMLDivElement>(null);
   
   // Nuevos estados para variantes (Cambio 2)
   const [selectedSize, setSelectedSize] = useState<string>("");
   const [selectedColor, setSelectedColor] = useState<string>("");
+
+  const publishedPrice = useMemo(() => {
+    const prodWithVariantPrices = product as SupabaseProduct & {
+      variantPrices?: Record<string, { price?: number; promoPrice?: number }>;
+    };
+    const keyExact = [selectedSize, selectedColor].filter(Boolean).join(" / ");
+    const variantPricing =
+      (keyExact && prodWithVariantPrices.variantPrices?.[keyExact]) ||
+      (selectedSize && prodWithVariantPrices.variantPrices?.[selectedSize]) ||
+      (selectedColor && prodWithVariantPrices.variantPrices?.[selectedColor]);
+    if (variantPricing) {
+      return getPublishedPrice(
+        variantPricing.price ?? product.price,
+        variantPricing.promoPrice ?? product.promoPrice
+      );
+    }
+    return getPublishedPrice(product.price, product.promoPrice);
+  }, [product, selectedSize, selectedColor]);
+
+  const computedInstallments = useMemo(() => {
+    if (!installments?.enabled) return [];
+    return calculateAllInstallments(publishedPrice, installments.plans);
+  }, [installments, publishedPrice]);
+
+  const showInstallments =
+    Boolean(installments?.enabled) &&
+    publishedPrice > 0 &&
+    computedInstallments.some((p) => p.active);
+
+  const handleOpenInstallmentsTab = () => {
+    setActiveTab("cuotas");
+    tabsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   // Obtener data de la categoría para el breadcrumb y meta
   const categoryMeta = product.categorySlug ? getCategoryMeta(product.categorySlug) : undefined;
@@ -200,6 +246,13 @@ function ProductPage() {
             )}
           </div>
 
+          {showInstallments && (
+            <ProductInstallmentsBanner
+              plans={computedInstallments}
+              onOpenTab={handleOpenInstallmentsTab}
+            />
+          )}
+
           <div style={{ fontSize: 15 }}>
             {isInfinito && <span style={{ color: "#22c55e", fontWeight: 600 }}>Disponible</span>}
             {isLimitado && stockQty > 0 && <span style={{ color: "#22c55e", fontWeight: 600 }}>{stockQty} disponibles</span>}
@@ -318,9 +371,9 @@ function ProductPage() {
       </div>
 
       {/* 3. SISTEMA DE PESTAÑAS */}
-      <div style={{ borderTop: "1px solid var(--border)", paddingTop: 24 }}>
+      <div ref={tabsRef} id="producto-tabs-cuotas" style={{ borderTop: "1px solid var(--border)", paddingTop: 24, scrollMarginTop: 96 }}>
         {/* Encabezados de pestañas */}
-        <div style={{ display: "flex", gap: 32, borderBottom: "1px solid var(--border)", marginBottom: 24 }}>
+        <div style={{ display: "flex", gap: 20, borderBottom: "1px solid var(--border)", marginBottom: 24, flexWrap: "wrap" }}>
           <button
             type="button"
             onClick={() => setActiveTab("descripcion")}
@@ -331,32 +384,56 @@ function ProductPage() {
               borderBottom: activeTab === "descripcion" ? "2px solid #f97316" : "2px solid transparent",
               color: activeTab === "descripcion" ? "var(--text)" : "var(--a-muted)",
               fontWeight: 700,
-              fontSize: 16,
+              fontSize: 15,
               cursor: "pointer",
               transition: "all 0.2s",
-              marginBottom: -1
+              marginBottom: -1,
+              whiteSpace: "nowrap"
             }}
           >
             Descripción
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("valoraciones")}
-            style={{
-              padding: "12px 0",
-              background: "none",
-              border: "none",
-              borderBottom: activeTab === "valoraciones" ? "2px solid #f97316" : "2px solid transparent",
-              color: activeTab === "valoraciones" ? "var(--text)" : "var(--a-muted)",
-              fontWeight: 700,
-              fontSize: 16,
-              cursor: "pointer",
-              transition: "all 0.2s",
-              marginBottom: -1
-            }}
-          >
-            Valoraciones (0)
-          </button>
+          {showInstallments ? (
+            <button
+              type="button"
+              onClick={() => setActiveTab("cuotas")}
+              style={{
+                padding: "12px 0",
+                background: "none",
+                border: "none",
+                borderBottom: activeTab === "cuotas" ? "2px solid #f97316" : "2px solid transparent",
+                color: activeTab === "cuotas" ? "var(--text)" : "var(--a-muted)",
+                fontWeight: 700,
+                fontSize: 15,
+                cursor: "pointer",
+                transition: "all 0.2s",
+                marginBottom: -1,
+                whiteSpace: "nowrap"
+              }}
+            >
+              Cuotas y medios de pago
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setActiveTab("valoraciones")}
+              style={{
+                padding: "12px 0",
+                background: "none",
+                border: "none",
+                borderBottom: activeTab === "valoraciones" ? "2px solid #f97316" : "2px solid transparent",
+                color: activeTab === "valoraciones" ? "var(--text)" : "var(--a-muted)",
+                fontWeight: 700,
+                fontSize: 15,
+                cursor: "pointer",
+                transition: "all 0.2s",
+                marginBottom: -1,
+                whiteSpace: "nowrap"
+              }}
+            >
+              Valoraciones (0)
+            </button>
+          )}
         </div>
 
         {/* Contenido de la pestaña activa */}
@@ -365,6 +442,13 @@ function ProductPage() {
             <p style={{ lineHeight: 1.7, color: "var(--a-muted)", whiteSpace: "pre-wrap", fontSize: 15 }}>
               {product.description}
             </p>
+          ) : showInstallments && activeTab === "cuotas" && installments ? (
+            <ProductInstallmentsTab
+              productName={product.name}
+              publishedPrice={publishedPrice}
+              plans={computedInstallments}
+              paymentMethodsText={installments.paymentMethodsText}
+            />
           ) : (
             <div style={{ padding: "16px 0", color: "var(--a-muted)", fontStyle: "italic", fontSize: 15 }}>
               Todavía no hay valoraciones para este producto.

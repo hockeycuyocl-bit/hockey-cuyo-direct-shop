@@ -497,3 +497,68 @@ export function generateSlug(name: string): string {
 export function findProductBySlug(slug: string): Product | undefined {
   return PRODUCTS.find(p => productSlug(p.name) === slug);
 }
+
+export type InstallmentScopeOption = {
+  value: string;
+  label: string;
+  group?: string;
+};
+
+export function getInstallmentScopeOptions(): InstallmentScopeOption[] {
+  const options: InstallmentScopeOption[] = [
+    { value: "all", label: "Todos los productos del catálogo" },
+  ];
+
+  for (const section of SECTIONS) {
+    options.push({
+      value: `section:${section.slug}`,
+      label: `${section.name} (todas sus categorías)`,
+      group: section.name,
+    });
+    for (const group of section.groups) {
+      options.push({
+        value: `group:${section.slug}:${group.slug}`,
+        label: `${section.name} › ${group.name}`,
+        group: section.name,
+      });
+    }
+  }
+
+  return options;
+}
+
+export function getCategorySlugsForScope(scope: string): string[] | null {
+  if (!scope || scope === "all") {
+    return null;
+  }
+
+  if (scope.startsWith("section:")) {
+    const secSlug = scope.slice("section:".length);
+    const section = SECTIONS.find((s) => s.slug === secSlug);
+    if (!section) return [];
+    const slugs = new Set<string>();
+    for (const group of section.groups) {
+      slugs.add(group.slug);
+      for (const sub of group.subcategories) {
+        slugs.add(sub.slug);
+      }
+    }
+    return Array.from(slugs);
+  }
+
+  if (scope.startsWith("group:")) {
+    const parts = scope.split(":");
+    const secSlug = parts[1];
+    const grpSlug = parts[2];
+    const section = SECTIONS.find((s) => s.slug === secSlug);
+    const group = section?.groups.find((g) => g.slug === grpSlug);
+    if (!group) return [];
+    const slugs = new Set<string>([group.slug]);
+    for (const sub of group.subcategories) {
+      slugs.add(sub.slug);
+    }
+    return Array.from(slugs);
+  }
+
+  return [scope];
+}

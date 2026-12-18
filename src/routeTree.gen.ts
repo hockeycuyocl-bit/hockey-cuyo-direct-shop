@@ -27,6 +27,7 @@ import { Route as AdminSplatRouteImport } from './routes/admin.$'
 import { Route as AdminProductosIndexRouteImport } from './routes/admin.productos.index'
 import { Route as AdminProductosNuevoRouteImport } from './routes/admin.productos.nuevo'
 import { Route as AdminProductosImportarRouteImport } from './routes/admin.productos.importar'
+import { Route as AdminConfigMediosDePagoRouteImport } from './routes/admin.config.medios-de-pago'
 import { Route as AdminProductosEditarIdRouteImport } from './routes/admin.productos.editar.$id'
 
 const SobreNosotrosRoute = SobreNosotrosRouteImport.update({
@@ -119,6 +120,11 @@ const AdminProductosImportarRoute = AdminProductosImportarRouteImport.update({
   path: '/productos/importar',
   getParentRoute: () => AdminRoute,
 } as any)
+const AdminConfigMediosDePagoRoute = AdminConfigMediosDePagoRouteImport.update({
+  id: '/config/medios-de-pago',
+  path: '/config/medios-de-pago',
+  getParentRoute: () => AdminRoute,
+} as any)
 const AdminProductosEditarIdRoute = AdminProductosEditarIdRouteImport.update({
   id: '/productos/editar/$id',
   path: '/productos/editar/$id',
@@ -141,6 +147,7 @@ export interface FileRoutesByFullPath {
   '/producto/$slug': typeof ProductoSlugRoute
   '/admin/': typeof AdminIndexRoute
   '/checkout/': typeof CheckoutIndexRoute
+  '/admin/config/medios-de-pago': typeof AdminConfigMediosDePagoRoute
   '/admin/productos/importar': typeof AdminProductosImportarRoute
   '/admin/productos/nuevo': typeof AdminProductosNuevoRoute
   '/admin/productos/': typeof AdminProductosIndexRoute
@@ -160,6 +167,7 @@ export interface FileRoutesByTo {
   '/producto/$slug': typeof ProductoSlugRoute
   '/admin': typeof AdminIndexRoute
   '/checkout': typeof CheckoutIndexRoute
+  '/admin/config/medios-de-pago': typeof AdminConfigMediosDePagoRoute
   '/admin/productos/importar': typeof AdminProductosImportarRoute
   '/admin/productos/nuevo': typeof AdminProductosNuevoRoute
   '/admin/productos': typeof AdminProductosIndexRoute
@@ -182,6 +190,7 @@ export interface FileRoutesById {
   '/producto/$slug': typeof ProductoSlugRoute
   '/admin/': typeof AdminIndexRoute
   '/checkout/': typeof CheckoutIndexRoute
+  '/admin/config/medios-de-pago': typeof AdminConfigMediosDePagoRoute
   '/admin/productos/importar': typeof AdminProductosImportarRoute
   '/admin/productos/nuevo': typeof AdminProductosNuevoRoute
   '/admin/productos/': typeof AdminProductosIndexRoute
@@ -205,6 +214,7 @@ export interface FileRouteTypes {
     | '/producto/$slug'
     | '/admin/'
     | '/checkout/'
+    | '/admin/config/medios-de-pago'
     | '/admin/productos/importar'
     | '/admin/productos/nuevo'
     | '/admin/productos/'
@@ -224,6 +234,7 @@ export interface FileRouteTypes {
     | '/producto/$slug'
     | '/admin'
     | '/checkout'
+    | '/admin/config/medios-de-pago'
     | '/admin/productos/importar'
     | '/admin/productos/nuevo'
     | '/admin/productos'
@@ -245,6 +256,7 @@ export interface FileRouteTypes {
     | '/producto/$slug'
     | '/admin/'
     | '/checkout/'
+    | '/admin/config/medios-de-pago'
     | '/admin/productos/importar'
     | '/admin/productos/nuevo'
     | '/admin/productos/'
@@ -393,6 +405,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminProductosImportarRouteImport
       parentRoute: typeof AdminRoute
     }
+    '/admin/config/medios-de-pago': {
+      id: '/admin/config/medios-de-pago'
+      path: '/config/medios-de-pago'
+      fullPath: '/admin/config/medios-de-pago'
+      preLoaderRoute: typeof AdminConfigMediosDePagoRouteImport
+      parentRoute: typeof AdminRoute
+    }
     '/admin/productos/editar/$id': {
       id: '/admin/productos/editar/$id'
       path: '/productos/editar/$id'
@@ -406,6 +425,7 @@ declare module '@tanstack/react-router' {
 interface AdminRouteChildren {
   AdminSplatRoute: typeof AdminSplatRoute
   AdminIndexRoute: typeof AdminIndexRoute
+  AdminConfigMediosDePagoRoute: typeof AdminConfigMediosDePagoRoute
   AdminProductosImportarRoute: typeof AdminProductosImportarRoute
   AdminProductosNuevoRoute: typeof AdminProductosNuevoRoute
   AdminProductosIndexRoute: typeof AdminProductosIndexRoute
@@ -415,6 +435,7 @@ interface AdminRouteChildren {
 const AdminRouteChildren: AdminRouteChildren = {
   AdminSplatRoute: AdminSplatRoute,
   AdminIndexRoute: AdminIndexRoute,
+  AdminConfigMediosDePagoRoute: AdminConfigMediosDePagoRoute,
   AdminProductosImportarRoute: AdminProductosImportarRoute,
   AdminProductosNuevoRoute: AdminProductosNuevoRoute,
   AdminProductosIndexRoute: AdminProductosIndexRoute,

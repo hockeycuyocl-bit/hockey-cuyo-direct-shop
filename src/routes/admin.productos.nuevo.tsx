@@ -1,12 +1,19 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { Upload, Sparkles, Bold, Italic, List, Link2, Image as ImageIcon, X } from "lucide-react";
 import { addProduct } from "@/lib/product-storage";
 import { toast } from "sonner";
 import { SECTIONS, BRANDS } from "@/data/catalog";
 import { createProduct, uploadProductImage } from "@/services/products";
+import {
+  cloneDefaultInstallmentPlans,
+  getInstallmentSettings,
+  saveProductInstallments,
+  type InstallmentPlan,
+} from "@/services/installments";
 import { VariantsDrawer } from "@/components/VariantsDrawer";
 import { CategorySelector } from "@/components/CategorySelector";
+import { AdminInstallmentsCard } from "@/components/AdminInstallmentsCard";
 export const Route = createFileRoute("/admin/productos/nuevo")({
   component: NewProduct,
 });
@@ -54,6 +61,29 @@ function NewProduct() {
   const [colors, setColors] = useState<string[]>([]);
   const [badge, setBadge] = useState("");
   const [isVariantsDrawerOpen, setIsVariantsDrawerOpen] = useState(false);
+
+  const [installmentsEnabled, setInstallmentsEnabled] = useState(true);
+  const [installmentPlans, setInstallmentPlans] = useState<InstallmentPlan[]>(
+    cloneDefaultInstallmentPlans
+  );
+  const [globalInstallmentsEnabled, setGlobalInstallmentsEnabled] = useState(true);
+  const [loadingInstallments, setLoadingInstallments] = useState(true);
+
+  useEffect(() => {
+    let mounted = true;
+    getInstallmentSettings()
+      .then((settings) => {
+        if (!mounted) return;
+        setInstallmentPlans(settings.plans);
+        setGlobalInstallmentsEnabled(settings.global_enabled);
+      })
+      .finally(() => {
+        if (mounted) setLoadingInstallments(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [images, setImages] = useState<{ id: string; url: string; name: string; file?: File }[]>([]);
@@ -118,6 +148,18 @@ function NewProduct() {
           if (img.file) {
             await uploadProductImage(img.file, product.id, i);
           }
+        }
+      }
+
+      if (product) {
+        try {
+          await saveProductInstallments(product.id, {
+            enabled: installmentsEnabled,
+            plans: installmentPlans,
+          });
+        } catch (instErr) {
+          console.error(instErr);
+          toast.error("Producto creado, pero no se pudo guardar la configuración de cuotas.");
         }
       }
       
@@ -257,6 +299,17 @@ function NewProduct() {
               </div>
             </div>
           </div>
+
+          <AdminInstallmentsCard
+            price={precio}
+            promoPrice={promo}
+            enabled={installmentsEnabled}
+            plans={installmentPlans}
+            globalEnabled={globalInstallmentsEnabled}
+            onEnabledChange={setInstallmentsEnabled}
+            onPlansChange={setInstallmentPlans}
+            loading={loadingInstallments}
+          />
 
           {/* D: Logística */}
           <div className="adm-card">

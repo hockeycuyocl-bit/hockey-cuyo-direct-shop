@@ -7,6 +7,14 @@ import { supabase } from "@/lib/supabase";
 import { toast } from "sonner";
 import { VariantsDrawer } from "@/components/VariantsDrawer";
 import { CategorySelector } from "@/components/CategorySelector";
+import { AdminInstallmentsCard } from "@/components/AdminInstallmentsCard";
+import {
+  cloneDefaultInstallmentPlans,
+  getInstallmentSettings,
+  getProductInstallments,
+  saveProductInstallments,
+  type InstallmentPlan,
+} from "@/services/installments";
 
 function fileToDataURL(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -69,6 +77,13 @@ function EditarProducto() {
 
   const [saving, setSaving] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [installmentsEnabled, setInstallmentsEnabled] = useState(true);
+  const [installmentPlans, setInstallmentPlans] = useState<InstallmentPlan[]>(
+    cloneDefaultInstallmentPlans
+  );
+  const [globalInstallmentsEnabled, setGlobalInstallmentsEnabled] = useState(true);
+  const [loadingInstallments, setLoadingInstallments] = useState(true);
 
   const addFiles = async (files: FileList | File[] | null) => {
     if (!files) return;
@@ -133,6 +148,29 @@ function EditarProducto() {
     return () => { mounted = false; };
   }, [id, router]);
 
+  useEffect(() => {
+    let mounted = true;
+    setLoadingInstallments(true);
+    Promise.all([getProductInstallments(id), getInstallmentSettings()])
+      .then(([existing, template]) => {
+        if (!mounted) return;
+        setGlobalInstallmentsEnabled(template.global_enabled);
+        if (existing) {
+          setInstallmentsEnabled(existing.enabled);
+          setInstallmentPlans(existing.plans);
+        } else {
+          setInstallmentsEnabled(true);
+          setInstallmentPlans(template.plans);
+        }
+      })
+      .finally(() => {
+        if (mounted) setLoadingInstallments(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [id]);
+
   const handleSave = async () => {
     if (!name || !price) {
       toast.error("Completá al menos el nombre y el precio.");
@@ -171,6 +209,16 @@ function EditarProducto() {
           }
           i++;
         }
+      }
+
+      try {
+        await saveProductInstallments(id, {
+          enabled: installmentsEnabled,
+          plans: installmentPlans,
+        });
+      } catch (instErr) {
+        console.error(instErr);
+        toast.error("Producto guardado, pero falló el guardado de cuotas.");
       }
 
       toast.success("Producto actualizado");
@@ -296,6 +344,17 @@ function EditarProducto() {
               </div>
             </div>
           </div>
+
+          <AdminInstallmentsCard
+            price={price}
+            promoPrice={promoPrice}
+            enabled={installmentsEnabled}
+            plans={installmentPlans}
+            globalEnabled={globalInstallmentsEnabled}
+            onEnabledChange={setInstallmentsEnabled}
+            onPlansChange={setInstallmentPlans}
+            loading={loadingInstallments}
+          />
           {/* Inventario */}
           <div className="adm-card">
             <h3 className="adm-card-h">Inventario</h3>
